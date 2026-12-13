@@ -15,7 +15,7 @@ var (
 )
 
 type GoodService interface {
-	AddURL(good good.Good) (uuid.UUID, error)
+	AddURL(g good.Good) (good.Good, error)
 
 	DeleteURL(id uuid.UUID) error
 
@@ -23,13 +23,13 @@ type GoodService interface {
 
 	GetByIdURL(id uuid.UUID) (good.Good, error)
 
-	UpdateURL(good good.Good) error
+	UpdateURL(g good.Good) error
 
-	GetListOfGoodsByBrand(id uuid.UUID) ([]good.Good, error)
+	GetListOfGoodsByBrand(brandName string) ([]good.Good, error)
 
-	GetListOfGoodsByType(id uuid.UUID) ([]good.Good, error)
+	GetListOfGoodsByType(goodsType string) ([]good.Good, error)
 
 	IsAvaliableForOrder(id uuid.UUID) (bool, error)
 
-	RestOfGood(id uuid.UUID) (int16, error)
+	RestOfGood(id uuid.UUID) (int, error)
 }

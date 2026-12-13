@@ -12,6 +12,7 @@ import (
 
 	"github.com/voznikaetnepriyazn/Good-service/internal/config"
 	handlers "github.com/voznikaetnepriyazn/Good-service/internal/http-server/handlers/good"
+	uuidparam "github.com/voznikaetnepriyazn/Good-service/internal/http-server/middleware/uuid"
 	"github.com/voznikaetnepriyazn/Good-service/internal/lib/logger/sl"
 	"github.com/voznikaetnepriyazn/Good-service/internal/storage"
 	"github.com/voznikaetnepriyazn/Good-service/internal/storage/postgresql"
@@ -41,7 +42,7 @@ func main() {
 		slog.SetDefault(logger)
 	}
 
-	logger.Info("starting customer service", slog.String("env", cfg.Env))
+	logger.Info("starting good service", slog.String("env", cfg.Env))
 	logger.Debug("debug messages are enabled")
 
 	db, err := postgresql.New(cfg.DB.DSN())
@@ -56,13 +57,13 @@ func main() {
 	r := registerRouter(logger, goodService)
 
 	app := &fasthttp.Server{
-		Name:    "Customer Service v1.0",
+		Name:    "Good Service v1.0",
 		Handler: r.Handler,
 	}
 
 	addr := cfg.HTTPServer.Address
 	if addr == "" {
-		addr = ":8081"
+		addr = ":8082"
 	}
 
 	logger.Info("starting server", slog.String("address", addr))
@@ -86,18 +87,19 @@ func registerRouter(log *slog.Logger, service storage.GoodService) *router.Route
 		fmt.Fprintf(ctx, "Welcome to Good Service v1.0")
 	})
 
-	api := r.Group("/api/v1")
+	// Прямая регистрация маршрутов
+	r.POST("/api/good", handlers.NewAdd(log, service))
+	r.GET("/api/good/:id", uuidparam.UUIDParam("id", log, handlers.NewGetById(log, service)))
+	r.GET("/api/good", handlers.NewGetAll(log, service))
+	r.PUT("/api/good/:id", uuidparam.UUIDParam("id", log, handlers.NewUpdate(log, service)))
+	//r.DELETE("/api/good/:id", uuidparam.UUIDParam("id", log, handlers.NewDelete(log, service)))
 
-	api.POST("/good", handlers.NewAdd(log, service))
-	api.GET("/good/:id", handlers.NewGetById(log, service))
-	api.GET("/good", handlers.NewGetAll(log, service))
-	api.PUT("/good/:id/fullName", handlers.NewUpdate(log, service))
-	api.DELETE("/good/:id", handlers.NewDelete(log, service))
-
-	api.GET("/good/:id/brand", handlers.NewGetListOfGoodsByBrand(log, service))
-	api.GET("/good/:id/type", handlers.NewGetListOfGoodsByType(log, service))
-	api.GET("/good/:id/avaliable", handlers.NewIsAvaliableForOrder(log, service))
-	api.GET("/good/:id/rest", handlers.NewRestOfGood(log, service))
+	// Дополнительные операции
+	r.GET("/api/good/brand/:brand", handlers.NewGetListOfGoodsByBrand(log, service))
+	r.GET("/api/good/type/:type", handlers.NewGetListOfGoodsByType(log, service))
+	r.GET("/api/good/:id/available", uuidparam.UUIDParam("id", log, handlers.NewIsAvaliableForOrder(log, service)))
+	r.GET("/api/good/:id/stock", uuidparam.UUIDParam("id", log, handlers.NewRestOfGood(log, service)))
+	r.ServeFiles("/uploads/{filepath:*}", "C:/Users/User/source/repos/microservises/Good/cmd/server/uploads")
 
 	return r
 }

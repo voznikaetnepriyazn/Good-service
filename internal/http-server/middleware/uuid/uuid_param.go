@@ -9,7 +9,7 @@ import (
 
 func UUIDParam(paramName string, log *slog.Logger, next fasthttp.RequestHandler) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		alias := string(ctx.QueryArgs().Peek("paramName"))
+		alias := string(ctx.QueryArgs().Peek(paramName))
 		if alias == "" {
 			slog.Warn("id is empty")
 
@@ -25,6 +25,7 @@ func UUIDParam(paramName string, log *slog.Logger, next fasthttp.RequestHandler)
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
 			ctx.SetContentType("application/json")
 			ctx.SetBodyString(`"invalid id format"`)
+			return
 		}
 
 		ctx.SetUserValue("uuid_"+paramName, id)

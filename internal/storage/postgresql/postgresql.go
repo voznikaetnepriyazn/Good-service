@@ -2,11 +2,16 @@ package postgresql
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/voznikaetnepriyazn/Good-service/internal/models/good"
+	"github.com/voznikaetnepriyazn/Good-service/internal/storage"
 
 	"github.com/google/uuid"
+	_ "github.com/jackc/pgx/v5"
+	"github.com/lib/pq"
 )
 
 type Storage struct {
@@ -35,34 +40,44 @@ func (s *Storage) Close() error {
 	return nil
 }
 
-func (s *Storage) AddURL(good good.Good) (uuid.UUID, error) {
+func (s *Storage) AddURL(g good.Good) (good.Good, error) {
 	const op = "storage.postgresql.addURL"
 
-	newID := uuid.New()
+	if g.Id == uuid.Nil {
+		g.Id = uuid.New()
+	}
 
-	stmt, err := s.db.Prepare(
-		`INSERT INTO Good (Id, Name, TypeId, BrandId) 
-		VALUES ($1, $2, $3, $4)
-		`)
+	stmt, err := s.db.Prepare(`
+		INSERT INTO goods (id, name, price, brand, type, stock, images) 
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`)
 	if err != nil {
-		return uuid.UUID{}, fmt.Errorf("%s: prepare statement: %w", op, err)
+		return good.Good{}, fmt.Errorf("%s: prepare statement: %w", op, err)
 	}
 	defer stmt.Close()
 
-	var insertedID uuid.UUID
-	err = stmt.QueryRow(newID, good.Id).Scan(&insertedID)
+	// use pq.Array for correct slice sending in TEXT[]
+	_, err = stmt.Exec(
+		g.Id,
+		g.Name,
+		g.Price,
+		g.Brand,
+		g.Type,
+		g.Stock,
+		pq.Array(g.Images), // instead StringArray
+	)
 	if err != nil {
-		return uuid.UUID{}, fmt.Errorf("%s: execute query: %w", op, err)
+		return good.Good{}, fmt.Errorf("%s: execute query: %w", op, err)
 	}
 
-	return insertedID, nil
+	return g, nil
 }
 
 func (s *Storage) DeleteURL(id uuid.UUID) error {
 	const op = "storage.postgresql.deleteURL"
 
 	stmt, err := s.db.Prepare(
-		`DELETE FROM Good WHERE id = $1`)
+		`DELETE FROM goods WHERE id = $1`)
 	if err != nil {
 		return fmt.Errorf("%s: %w", op, err)
 	}
@@ -80,31 +95,52 @@ func (s *Storage) GetAllURL() ([]good.Good, error) {
 	const op = "storage.postgresql.getAllURL"
 
 	stmt, err := s.db.Prepare(`
-		SELECT Id, Name, BranId, GoodId
-		FROM Good 
-		ORDER BY Name ASC
+		SELECT id, name, price, brand, type, stock, images
+		FROM goods 
+		ORDER BY name ASC
 		`)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return []good.Good{}, fmt.Errorf("%s: %w", op, err)
 	}
 	defer stmt.Close()
 
-	row, err := stmt.Query()
+	rows, err := stmt.Query()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return []good.Good{}, fmt.Errorf("%s: %w", op, err)
 	}
-	defer stmt.Close()
+	defer rows.Close()
 
 	var goods []good.Good
-	for row.Next() {
-		var good good.Good
-		err := row.Scan(&good)
-		if err != nil {
-			return nil, fmt.Errorf("%s: scann failed: %w", op, err)
-		}
-		goods = append(goods, good)
-	}
 
+	for rows.Next() {
+		var g good.Good
+
+		g.Images = make([]string, 0)
+
+		err := rows.Scan(
+			&g.Id,
+			&g.Name,
+			&g.Price,
+			&g.Brand,
+			&g.Type,
+			&g.Stock,
+			pq.Array(&g.Images),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("%s: scan failed: %w", op, err)
+		}
+
+		for i := range g.Images { // in getbyid too
+			g.Images[i] = strings.ReplaceAll(g.Images[i], "{", "")
+			g.Images[i] = strings.ReplaceAll(g.Images[i], "}", "")
+			g.Images[i] = strings.ReplaceAll(g.Images[i], "\"", "")
+		}
+
+		goods = append(goods, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: rows loop error: %w", op, err)
+	}
 	return goods, nil
 }
 
@@ -112,84 +148,175 @@ func (s *Storage) GetByIdURL(id uuid.UUID) (good.Good, error) {
 	const op = "storage.postgresql.getByIdURL"
 
 	stmt, err := s.db.Prepare(`
-	SELECT Id, Name, BrandId, GoodId FROM Good WHERE Id = $1'
+		SELECT id, name, price, brand, type, stock, images 
+		FROM goods 
+		WHERE id = $1
 	`)
 	if err != nil {
-		return good.Good{}, fmt.Errorf("%s: %w", op, err)
+		return good.Good{}, fmt.Errorf("%s: prepare: %w", op, err)
 	}
 	defer stmt.Close()
 
 	var g good.Good
-	err = stmt.QueryRow(id).Scan(&g)
+
+	g.Images = make([]string, 0)
+
+	err = stmt.QueryRow(id).Scan(
+		&g.Id,
+		&g.Name,
+		&g.Price,
+		&g.Brand,
+		&g.Type,
+		&g.Stock,
+		pq.Array(&g.Images),
+	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return good.Good{}, fmt.Errorf("%s: good not found", op)
+		if errors.Is(err, sql.ErrNoRows) {
+			return good.Good{}, storage.ErrUrlNotFound
 		}
-		return good.Good{}, fmt.Errorf("%s: %w", op, err)
+		return good.Good{}, fmt.Errorf("%s: scan: %w", op, err)
+	}
+
+	for i := range g.Images {
+		g.Images[i] = strings.ReplaceAll(g.Images[i], "{", "")
+		g.Images[i] = strings.ReplaceAll(g.Images[i], "}", "")
+		g.Images[i] = strings.ReplaceAll(g.Images[i], "\"", "")
 	}
 
 	return g, nil
 }
 
-func (s *Storage) UpdateURL(good good.Good) error {
+func (s *Storage) UpdateURL(g good.Good) error {
 	const op = "storage.postgresql.updateURL"
 
-	newID := uuid.New()
-
-	stmt, err := s.db.Prepare(
-		`UPDATE Good
-		SET Name = $1, BrandId = $2, TypeId = $3
-		WHERE Id = $4
-		RETURNING Id, Name
-		`)
+	stmt, err := s.db.Prepare(`
+		UPDATE goods
+		SET name = $1, price = $2, brand = $3, type = $4, stock = $5, images = $6
+		WHERE id = $7
+	`)
 	if err != nil {
 		return fmt.Errorf("%s: prepare statement: %w", op, err)
 	}
 	defer stmt.Close()
 
-	var insertedID uuid.UUID
-	err = stmt.QueryRow(newID, good.Id).Scan(&insertedID)
+	res, err := stmt.Exec(
+		g.Name,
+		g.Price,
+		g.Brand,
+		g.Type,
+		g.Stock,
+		pq.Array(g.Images),
+		g.Id,
+	)
 	if err != nil {
-		return fmt.Errorf("%s: execute query: %w", op, err)
+		return fmt.Errorf("%s: execute update: %w", op, err)
+	}
+
+	rowsAffected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: rows affected: %w", op, err)
+	}
+
+	if rowsAffected == 0 {
+		return storage.ErrUrlNotFound
 	}
 
 	return nil
 }
 
-func (s *Storage) GetListOfGoodsByBrand(id uuid.UUID) ([]good.Good, error) {
+func (s *Storage) GetListOfGoodsByBrand(brandName string) ([]good.Good, error) {
 	const op = "storage.postgresql.getlistofgoodsbybrand"
 
-	res, err := s.GetAllURL()
+	stmt, err := s.db.Prepare(`
+		SELECT id, name, price, brand, type, stock, images
+		FROM goods 
+		WHERE brand = $1
+		ORDER BY name ASC
+		`)
 	if err != nil {
-		return []good.Good{}, fmt.Errorf("%s, %w", op, err)
+		return nil, fmt.Errorf("%s: %w", op, err)
 	}
+	defer stmt.Close()
 
-	var list []good.Good
-	for _, l := range res {
-		if l.BrandId == id {
-			list = append(list, l)
+	rows, err := stmt.Query(brandName)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	defer rows.Close()
+
+	var goods []good.Good
+	for rows.Next() {
+		var g good.Good
+
+		g.Images = make([]string, 0)
+
+		err := rows.Scan(
+			&g.Id,
+			&g.Name,
+			&g.Price,
+			&g.Brand,
+			&g.Type,
+			&g.Stock,
+			pq.Array(&g.Images),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("%s: scan failed: %w", op, err)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: rows loop error: %w", op, err)
+	}
 
-	return list, nil
+	return goods, nil
 }
 
-func (s *Storage) GetListOfGoodsByType(id uuid.UUID) ([]good.Good, error) {
+func (s *Storage) GetListOfGoodsByType(goodsType string) ([]good.Good, error) {
 	const op = "storage.postgresql.getlistofgoodsbytype"
 
-	res, err := s.GetAllURL()
+	stmt, err := s.db.Prepare(`
+		SELECT id, name, price, brand, type, stock, images
+		FROM goods 
+		WHERE type = $1
+		ORDER BY name ASC
+	`)
 	if err != nil {
-		return []good.Good{}, fmt.Errorf("%s, %w", op, err)
+		return nil, fmt.Errorf("%s: %w", op, err)
 	}
+	defer stmt.Close()
 
-	var list []good.Good
-	for _, l := range res {
-		if l.TypeId == id {
-			list = append(list, l)
+	rows, err := stmt.Query(goodsType)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	defer rows.Close()
+
+	var goods []good.Good
+
+	for rows.Next() {
+		var g good.Good
+
+		g.Images = make([]string, 0)
+
+		err := rows.Scan(
+			&g.Id,
+			&g.Name,
+			&g.Price,
+			&g.Brand,
+			&g.Type,
+			&g.Stock,
+			pq.Array(&g.Images),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("%s: scan failed: %w", op, err)
 		}
+		goods = append(goods, g)
 	}
 
-	return list, nil
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: rows loop error: %w", op, err)
+	}
+
+	return goods, nil
 }
 
 func (s *Storage) IsAvaliableForOrder(id uuid.UUID) (bool, error) {
@@ -200,13 +327,13 @@ func (s *Storage) IsAvaliableForOrder(id uuid.UUID) (bool, error) {
 		return false, fmt.Errorf("%s, %w", op, err)
 	}
 
-	if resGood.Rest == 0 {
+	if resGood.Stock <= 0 {
 		return false, nil
 	}
 	return true, nil
 }
 
-func (s *Storage) RestOfGood(id uuid.UUID) (int16, error) {
+func (s *Storage) RestOfGood(id uuid.UUID) (int, error) {
 	const op = "storage.postgresql.restofgood"
 
 	resGood, err := s.GetByIdURL(id)
@@ -214,5 +341,5 @@ func (s *Storage) RestOfGood(id uuid.UUID) (int16, error) {
 		return 0, fmt.Errorf("%s, %w", op, err)
 	}
 
-	return resGood.Rest, nil
+	return resGood.Stock, nil
 }

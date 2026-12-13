@@ -3,395 +3,389 @@ package handlers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"path/filepath"
+	"strings"
 
-	"github.com/voznikaetnepriyazn/Good-service/internal/http-server/middleware/logger"
+	//"time"
+
+	"github.com/google/uuid"
+	"github.com/valyala/fasthttp"
 	uuidparam "github.com/voznikaetnepriyazn/Good-service/internal/http-server/middleware/uuid"
-	response "github.com/voznikaetnepriyazn/Good-service/internal/lib/api/response"
 	decodejson "github.com/voznikaetnepriyazn/Good-service/internal/lib/decode"
 	"github.com/voznikaetnepriyazn/Good-service/internal/lib/logger/sl"
 	valid "github.com/voznikaetnepriyazn/Good-service/internal/lib/validate"
 	"github.com/voznikaetnepriyazn/Good-service/internal/models/good"
 	"github.com/voznikaetnepriyazn/Good-service/internal/storage"
-
-	"github.com/valyala/fasthttp"
 )
 
-type Response struct {
-	URL string `json:"url" validate:"required, url"`
-}
-
+// Обертка для запросов от фронтенда, так как структура товара лежит внутри
 type RequestFullStruct struct {
-	Good good.Good
+	Good good.Good `json:"good" validate:"required"`
 }
 
-type Request struct {
-	response.Response
-	URL string `json:"url" validate:"required, url"`
-}
-
-type Crud interface {
-	NewAdd(log *slog.Logger, adder storage.GoodService) fasthttp.RequestHandler
-	NewDelete(log *slog.Logger, deleter storage.GoodService) fasthttp.RequestHandler
-	NewGetAll(log *slog.Logger, get storage.GoodService) fasthttp.RequestHandler
-	NewGetById(log *slog.Logger, get storage.GoodService) fasthttp.RequestHandler
-	NewUpdate(log *slog.Logger, update storage.GoodService) fasthttp.RequestHandler
-	NewIsOrderCreated(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler
-}
-
-func NewAdd(log *slog.Logger, adder storage.GoodService) fasthttp.RequestHandler {
+// Хэндлер добавления нового товара
+func NewAdd(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.add.New"
+		const op = "handlers.good.NewAdd"
 
-		log := logger.FromCtx(ctx)
-
-		log.Info("handling request")
+		log.Info("handling request to add good", slog.String("op", op))
 
 		var req RequestFullStruct
 
+		// Декодируем входящий JSON в структуру
 		if !decodejson.DecodeJSON(ctx, &req, log) {
-			log.Error("can not decode json")
-		}
-
-		if !valid.Validate(ctx, &req, log) {
-			log.Error("can not validate")
-		}
-
-		//проверка на уже существующее значение
-		id, err := adder.AddURL(req.Good)
-		if errors.Is(err, storage.ErrUrlExist) {
-			log.Warn("url already exists", slog.Any("url", req.Good))
-
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
 			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"url already exist"`)
-		}
-
-		//прочие ошибки
-		if err != nil {
-			log.Error("failed to add url", sl.Err(err))
-
-			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"failed to add url"`)
-		}
-
-		log.Info("url added", slog.Any("id", id))
-
-		responseOK(ctx)
-	}
-}
-
-func responseOK(ctx *fasthttp.RequestCtx) error {
-	ctx.SetStatusCode(fasthttp.StatusAccepted)
-	ctx.SetContentType("application/json")
-	ctx.SetBodyString(`"status: ok"`)
-
-	return nil
-}
-
-func NewDelete(log *slog.Logger, deleter storage.GoodService) fasthttp.RequestHandler {
-	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.delete.New"
-
-		log := logger.FromCtx(ctx)
-
-		log.Info("handling request")
-
-		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
-		if ok {
-			log.Info("took id from context")
-		}
-
-		err := deleter.DeleteURL(uuidParam)
-		if errors.Is(err, storage.ErrUrlNotFound) {
-			log.Info("url not found", "id", uuidParam)
-
-			ctx.SetStatusCode(fasthttp.StatusBadRequest)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"not found"`)
-		}
-
-		if err != nil {
-			log.Error("failed to delete url", sl.Err(err))
-
-			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"internal server error"`)
-		}
-
-		log.Info("deleted url", slog.Any("deleted", uuidParam))
-
-		responseOK(ctx)
-	}
-}
-
-func NewGetAll(log *slog.Logger, get storage.GoodService) fasthttp.RequestHandler {
-	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.getById.New"
-
-		log := logger.FromCtx(ctx)
-
-		log.Info("handling request")
-
-		resURL, err := get.GetAllURL()
-		if errors.Is(err, storage.ErrUrlNotFound) {
-			log.Info("urls not found")
-
-			ctx.SetStatusCode(fasthttp.StatusBadRequest)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"not found"`)
-		}
-
-		if err != nil {
-			log.Error("failed to get url", sl.Err(err))
-
-			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-			ctx.SetContentType("application/json")
-		}
-
-		log.Info("got urls", slog.Any("urls", resURL))
-
-		ctx.SetStatusCode(fasthttp.StatusAccepted)
-		ctx.SetContentType("application/json")
-
-		body, err := json.Marshal(map[string]interface{}{
-			"urls": resURL,
-		})
-		if err != nil {
-			ctx.Error("Marshal error", fasthttp.StatusInternalServerError)
+			ctx.SetBodyString(`{"error": "failed to decode json"}`)
 			return
 		}
+
+		// Валидируем поля
+		if !valid.Validate(ctx, &req, log) {
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "validation failed"}`)
+			return
+		}
+
+		// Вызываем метод базы данных (теперь g.Id может генерироваться внутри базы, если он Nil)
+		createdGood, err := ord.AddURL(req.Good)
+		if err != nil {
+			log.Error("failed to add good to storage", sl.Err(err))
+			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "internal server error"}`)
+			return
+		}
+
+		log.Info("good added successfully", slog.String("id", createdGood.Id.String()))
+
+		// Возвращаем ID созданного товара фронтенду
+		ctx.SetStatusCode(fasthttp.StatusCreated)
+		ctx.SetContentType("application/json")
+		resp, _ := json.Marshal(map[string]interface{}{"status": "OK", "id": createdGood.Id})
+		ctx.SetBody(resp)
+	}
+}
+
+// Хэндлер получения товара по его ID
+func NewGetById(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
+	return func(ctx *fasthttp.RequestCtx) {
+		const op = "handlers.good.NewGetById"
+
+		log.Info("handling request to get good by id", slog.String("op", op))
+
+		// Получаем UUID, который распарсило наше Middleware
+		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
+		if !ok {
+			log.Error("could not get id from context")
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "invalid or missing id parameter"}`)
+			return
+		}
+
+		// Запрашиваем товар из БД (теперь метод возвращает структуру good.Good)
+		resGood, err := ord.GetByIdURL(uuidParam)
+		if errors.Is(err, storage.ErrUrlNotFound) {
+			log.Info("good not found", slog.String("id", uuidParam.String()))
+			ctx.SetStatusCode(fasthttp.StatusNotFound)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "good not found"}`)
+			return
+		}
+		if err != nil {
+			log.Error("failed to get good", sl.Err(err))
+			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "internal server error"}`)
+			return
+		}
+
+		// Сериализуем найденный товар и отправляем фронтенду
+		body, err := json.Marshal(map[string]good.Good{"good": resGood})
+		if err != nil {
+			log.Error("failed to marshal response", sl.Err(err))
+			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+			return
+		}
+
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
 		ctx.SetBody(body)
 	}
 }
 
-func NewGetById(log *slog.Logger, get storage.GoodService) fasthttp.RequestHandler {
+// Хэндлер получения списка товаров по типу
+func NewGetListOfGoodsByType(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.getById.New"
+		const op = "handlers.good.NewGetListOfGoodsByType"
 
-		log := logger.FromCtx(ctx)
+		log.Info("handling request to get goods by type", slog.String("op", op))
 
-		log.Info("handling request")
-
-		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
-		if ok {
-			log.Info("took id from context")
-		}
-		resURL, err := get.GetByIdURL(uuidParam)
-		if errors.Is(err, storage.ErrUrlNotFound) {
-			log.Info("url not found", slog.String("id", uuidParam.String()))
-
+		// В роутере этот параметр называется :type (например /api/good/type/:type)
+		// Если вы передаете строковое название типа, получаем его через UserValue напрямую
+		goodsType, ok := ctx.UserValue("type").(string)
+		if !ok || goodsType == "" {
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
 			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"not found"`)
-		}
-
-		if err != nil {
-			log.Error("failed to get url", sl.Err(err))
-
-			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"internal server errror"`)
-		}
-
-		log.Info("got url", slog.Any("url", resURL))
-
-		ctx.SetStatusCode(fasthttp.StatusAccepted)
-		ctx.SetContentType("application/json")
-
-		body, err := json.Marshal(map[string]any{
-			"urls": resURL,
-		})
-		if err != nil {
-			ctx.Error("Marshal error", fasthttp.StatusInternalServerError)
+			ctx.SetBodyString(`{"error": "missing type parameter"}`)
 			return
 		}
+
+		// Получаем товары из БД
+		goods, err := ord.GetListOfGoodsByType(goodsType)
+		if err != nil {
+			log.Error("failed to get goods by type", sl.Err(err))
+			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "internal server error"}`)
+			return
+		}
+
+		for i := range goods {
+			if goods[i].Images == nil {
+				goods[i].Images = []string{}
+			}
+		}
+
+		fmt.Printf("DEBUG: Данные товара: %+v\n", goods[0])
+
+		body, err := json.Marshal(map[string][]good.Good{"goods": goods})
+		if err != nil {
+			log.Error("failed to marshal goods list", sl.Err(err))
+			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+			return
+		}
+
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
 		ctx.SetBody(body)
 	}
 }
 
-func NewUpdate(log *slog.Logger, update storage.GoodService) fasthttp.RequestHandler {
+// Хэндлер обновления товара
+func NewUpdate(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.update.New"
+		const op = "handlers.good.NewUpdate"
 
-		log := logger.FromCtx(ctx)
+		log.Info("handling request to update good", slog.String("op", op))
 
-		log.Info("handling request")
-
-		var req RequestFullStruct
-
-		if !decodejson.DecodeJSON(ctx, &req, log) {
-			log.Error("can not decode json")
-		}
-
-		if !valid.Validate(ctx, &req, log) {
-			log.Error("can not validate")
-		}
-
-		err := update.UpdateURL(req.Good)
-		if errors.Is(err, storage.ErrUrlNotFound) {
-			log.Info("url not found", "id", req)
-
+		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
+		if !ok {
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
 			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"not found"`)
+			ctx.SetBodyString(`{"error": "invalid or missing id parameter"}`)
+			return
 		}
 
-		if err != nil {
-			log.Error("failed to get url", sl.Err(err))
+		var req RequestFullStruct
+		if !decodejson.DecodeJSON(ctx, &req, log) {
+			ctx.SetStatusCode(fasthttp.StatusBadRequest)
+			return
+		}
 
+		// Подставляем ID из URL в структуру, чтобы гарантировать обновление нужного товара
+		req.Good.Id = uuidParam
+
+		err := ord.UpdateURL(req.Good)
+		if errors.Is(err, storage.ErrUrlNotFound) {
+			ctx.SetStatusCode(fasthttp.StatusNotFound)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "good not found"}`)
+			return
+		}
+		if err != nil {
+			log.Error("failed to update good", sl.Err(err))
 			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
 			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"internal server error"`)
+			ctx.SetBodyString(`{"error": "internal server error"}`)
+			return
 		}
 
-		log.Info("updated url", slog.Any("url", req))
-
-		responseOK(ctx)
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
+		ctx.SetBodyString(`{"status": "OK"}`)
 	}
 }
 
 func NewGetListOfGoodsByBrand(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.getListOfGoodsByBrand.New"
+		const op = "handlers.good.NewGetListOfGoodsByBrand"
+		log.Info("handling request to get goods by brand", slog.String("op", op))
 
-		log := logger.FromCtx(ctx)
-
-		log.Info("handling request")
-
-		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
-		if ok {
-			log.Info("took id from context")
+		brandName, ok := ctx.UserValue("brand").(string)
+		if !ok || brandName == "" {
+			// Если бренд ищется по ID товара, переданному в пути:
+			uuidParam, okUUID := uuidparam.UUIDFromCtx(ctx, "id")
+			if !okUUID {
+				ctx.SetStatusCode(fasthttp.StatusBadRequest)
+				ctx.SetContentType("application/json")
+				ctx.SetBodyString(`{"error": "missing brand or id parameter"}`)
+				return
+			}
+			// Логика поиска по ID товара (сначала узнаем бренд товара, потом ищем похожие)
+			currentGood, err := ord.GetByIdURL(uuidParam)
+			if err != nil {
+				ctx.SetStatusCode(fasthttp.StatusNotFound)
+				return
+			}
+			brandName = currentGood.Brand
 		}
 
-		resURL, err := ord.GetListOfGoodsByType(uuidParam)
-		if errors.Is(err, storage.ErrGoodsNotFound) {
-			log.Warn("goods not found")
-
-			ctx.SetStatusCode(fasthttp.StatusBadRequest)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"not found"`)
-		}
-
+		goods, err := ord.GetListOfGoodsByBrand(brandName) // Метод должен быть в вашем хранилище
 		if err != nil {
-			log.Error("failed to get goods", sl.Err(err))
-
+			log.Error("failed to get goods by brand", sl.Err(err))
 			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"internal server errror"`)
+			return
 		}
 
-		log.Info("got goods", slog.Any("goods", resURL))
-
-		responseOK(ctx)
-	}
-}
-
-func NewGetListOfGoodsByType(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
-	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.getListOfGoodsByType.New"
-
-		log := logger.FromCtx(ctx)
-
-		log.Info("handling request")
-
-		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
-		if ok {
-			log.Info("took id from context")
+		for i := range goods {
+			if goods[i].Images == nil {
+				goods[i].Images = []string{}
+			}
 		}
 
-		resURL, err := ord.GetListOfGoodsByType(uuidParam)
-		if errors.Is(err, storage.ErrGoodsNotFound) {
-			log.Info("goods not found")
+		fmt.Printf("DEBUG: Данные товара: %+v\n", goods[0])
 
-			ctx.SetStatusCode(fasthttp.StatusBadRequest)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"not found"`)
-		}
-
+		body, err := json.Marshal(map[string][]good.Good{"goods": goods})
 		if err != nil {
-			log.Error("failed to get goods", sl.Err(err))
-
 			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"internal server errror"`)
+			return
 		}
 
-		log.Info("got goods", slog.Any("goods", resURL))
-
-		responseOK(ctx)
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
+		ctx.SetBody(body)
 	}
 }
 
 func NewIsAvaliableForOrder(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.isAvaliableForOrder.New"
-
-		log := logger.FromCtx(ctx)
-
-		log.Info("handling request")
+		const op = "handlers.good.NewIsAvaliableForOrder"
+		log.Info("handling request to check availability", slog.String("op", op))
 
 		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
-		if ok {
-			log.Info("took id from context")
-		}
-
-		resURL, err := ord.IsAvaliableForOrder(uuidParam)
-		if errors.Is(err, storage.ErrUrlNotFound) {
-			log.Info("url not found", slog.String("id", uuidParam.String()))
-
+		if !ok {
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"not found id"`)
+			return
 		}
 
+		resGood, err := ord.GetByIdURL(uuidParam)
+		if errors.Is(err, storage.ErrUrlNotFound) {
+			ctx.SetStatusCode(fasthttp.StatusNotFound)
+			return
+		}
 		if err != nil {
-			log.Error("failed to check avaliability", sl.Err(err))
-
 			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"internal server errror"`)
+			return
 		}
 
-		log.Info("avaliable for order", slog.Any("avaliable", resURL))
+		// Товар доступен, если его количество на складе больше нуля
+		available := resGood.Stock > 0
 
-		responseOK(ctx)
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
+		resp, _ := json.Marshal(map[string]bool{"available": available})
+		ctx.SetBody(resp)
 	}
 }
 
 func NewRestOfGood(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
 	return func(ctx *fasthttp.RequestCtx) {
-		const op = "handlers.url.restOfGood.New"
-
-		log := logger.FromCtx(ctx)
-
-		log.Info("handling request")
+		const op = "handlers.good.NewRestOfGood"
+		log.Info("handling request to get stock rest", slog.String("op", op))
 
 		uuidParam, ok := uuidparam.UUIDFromCtx(ctx, "id")
-		if ok {
-			log.Info("took id from context")
-		}
-
-		resURL, err := ord.RestOfGood(uuidParam)
-		if errors.Is(err, storage.ErrUrlNotFound) {
-			log.Info("url not found", slog.String("id", uuidParam.String()))
-
+		if !ok {
 			ctx.SetStatusCode(fasthttp.StatusBadRequest)
-			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"id not found"`)
+			return
 		}
 
+		resGood, err := ord.GetByIdURL(uuidParam)
+		if errors.Is(err, storage.ErrUrlNotFound) {
+			ctx.SetStatusCode(fasthttp.StatusNotFound)
+			ctx.SetContentType("application/json")
+			ctx.SetBodyString(`{"error": "good not found"}`)
+			return
+		}
 		if err != nil {
-			log.Error("failed to watch rest", sl.Err(err))
+			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+			return
+		}
 
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
+		resp, _ := json.Marshal(map[string]int{"stock": resGood.Stock})
+		ctx.SetBody(resp)
+	}
+}
+
+func NewGetAll(log *slog.Logger, ord storage.GoodService) fasthttp.RequestHandler {
+	return func(ctx *fasthttp.RequestCtx) {
+		const op = "handlers.good.NewGetAll"
+		log.Info("handling request to get all goods", slog.String("op", op))
+
+		// Вызываем метод получения всех товаров из хранилища
+		goods, err := ord.GetAllURL()
+		if err != nil {
+			log.Error("failed to get all goods", sl.Err(err))
 			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
 			ctx.SetContentType("application/json")
-			ctx.SetBodyString(`"internal server errror"`)
+			ctx.SetBodyString(`{"error": "internal error"}`)
+			return
 		}
 
-		log.Info("rest of good", slog.Any("rest", resURL))
+		for i := range goods {
+			if goods[i].Images == nil {
+				goods[i].Images = []string{}
+			}
 
-		responseOK(ctx)
+			for j := range goods[i].Images {
+				// Убираем { и } из каждой строки
+				goods[i].Images[j] = strings.ReplaceAll(goods[i].Images[j], "{", "")
+				goods[i].Images[j] = strings.ReplaceAll(goods[i].Images[j], "}", "")
+			}
+		}
+
+		fmt.Printf("DEBUG: Данные товара: %+v\n", goods[0])
+
+		// Формируем JSON ответ со слайсом товаров
+		body, err := json.Marshal(map[string][]good.Good{"goods": goods})
+		if err != nil {
+			log.Error("failed to marshal response", sl.Err(err))
+			ctx.SetStatusCode(fasthttp.StatusInternalServerError)
+			return
+		}
+
+		ctx.SetStatusCode(fasthttp.StatusOK)
+		ctx.SetContentType("application/json")
+		ctx.SetBody(body)
 	}
+}
+
+func UploadHandler(ctx *fasthttp.RequestCtx) {
+	file, err := ctx.FormFile("image")
+	if err != nil {
+		ctx.Error("Error retrieving file", fasthttp.StatusBadRequest)
+		return
+	}
+
+	ext := filepath.Ext(file.Filename)
+	newName := uuid.New().String() + ext
+
+	// Используйте тот же абсолютный путь, что и в main.go
+	savePath := "C:/Users/User/source/repos/microservises/Good/cmd/server/uploads/" + newName
+
+	err = fasthttp.SaveMultipartFile(file, savePath)
+	if err != nil {
+		ctx.Error("Error saving file: "+err.Error(), fasthttp.StatusInternalServerError)
+		return
+	}
+
+	fullURL := "/uploads/" + newName
+	ctx.SetContentType("application/json")
+	fmt.Fprintf(ctx, `{"url": "%s"}`, fullURL)
 }
