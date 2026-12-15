@@ -7,6 +7,6 @@ import (
 
 type Typee struct {
 	Id         uuid.UUID
-	Name       string
-	ListOfGood []*good.Good
+	Name       string       `json:"name"`
+	ListOfGood []*good.Good `json:"listofgood"`
 }
